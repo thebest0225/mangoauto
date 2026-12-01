@@ -61,6 +61,12 @@ let pipelineNextIdx = 0;
 // 재업로드용 blob 캐시 (segmentIndex → Blob)
 // URL 만료 후에도 재업로드 가능하도록 업로드 시점의 blob을 보관
 const _reuploadBlobCache = new Map();
+// 컷 번호 → {segmentId, expectPrompt}. 대기열을 만들 때 채우고, 업로드·재업로드가 같이 보낸다(2026-12-01).
+const _uploadMeta = new Map();
+function uploadMetaFor(segIdx, item) {
+  if (item && item.segmentId != null) return { segmentId: item.segmentId, expectPrompt: item.expectPrompt };
+  return _uploadMeta.get(segIdx) || null;
+}
 
 // ─── Side Panel: open on icon click ───
 chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }).catch(() => {});
@@ -1359,8 +1365,12 @@ broadcastLog(`자동화 시작: source=${source}, platform=${platform}, mode=${m
         const item = {
           segmentIndex: seg.index,
           prompt: seg[promptField],
-          text: MangoUtils.truncate(seg.text || seg[promptField], 50)
+          text: MangoUtils.truncate(seg.text || seg[promptField], 50),
+          // 업로드 때 서버가 제자리 확인에 쓴다(uploadMetaFor) — 번호가 밀려도 id 로 앉고, 프롬프트가 바뀌었으면 거절
+          segmentId: seg.id,
+          expectPrompt: seg[promptField]
         };
+        if (seg.id != null) _uploadMeta.set(seg.index, { segmentId: seg.id, expectPrompt: seg[promptField] });
 
         // Image-to-video: include source image
         if (mode === 'image-video' && useExistingImages && seg.image_url) {
@@ -2291,9 +2301,9 @@ async function handleSequentialComplete(mediaDataUrl, mediaUrl, uiDownloaded = f
           await MangoHubAPI.uploadThumbnailImage(sm.projectId, item.segmentIndex, blob, filename, sm.apiType);
           broadcastLog(`썸네일 업로드 완료: concept ${item.segmentIndex}`, 'success');
         } else if (sm.mediaType === 'video') {
-          await MangoHubAPI.uploadVideo(sm.projectId, item.segmentIndex, blob, filename, sm.apiType);
+          await MangoHubAPI.uploadVideo(sm.projectId, item.segmentIndex, blob, filename, sm.apiType, uploadMetaFor(item.segmentIndex, item));
         } else {
-          await MangoHubAPI.uploadImage(sm.projectId, item.segmentIndex, blob, filename, sm.apiType);
+          await MangoHubAPI.uploadImage(sm.projectId, item.segmentIndex, blob, filename, sm.apiType, uploadMetaFor(item.segmentIndex, item));
         }
         sm.markSuccess({ segmentIndex: item.segmentIndex, mediaUrl: mediaUrl || null, mediaDataUrl: mediaDataUrl || null, isThumbnail: !!item._isThumbnail });
         broadcastState(getExtendedSnapshot());
@@ -2647,9 +2657,9 @@ async function handleConcurrentComplete(tabId, mediaDataUrl, success, errorMsg, 
             await MangoHubAPI.uploadThumbnailImage(sm.projectId, item.segmentIndex, blob, filename, sm.apiType);
             broadcastLog(`썸네일 업로드 완료: concept ${item.segmentIndex}`, 'success');
           } else if (sm.mediaType === 'video') {
-            await MangoHubAPI.uploadVideo(sm.projectId, item.segmentIndex, blob, filename, sm.apiType);
+            await MangoHubAPI.uploadVideo(sm.projectId, item.segmentIndex, blob, filename, sm.apiType, uploadMetaFor(item.segmentIndex, item));
           } else {
-            await MangoHubAPI.uploadImage(sm.projectId, item.segmentIndex, blob, filename, sm.apiType);
+            await MangoHubAPI.uploadImage(sm.projectId, item.segmentIndex, blob, filename, sm.apiType, uploadMetaFor(item.segmentIndex, item));
           }
           broadcastLog(`업로드 완료: ${filename}`, 'success');
           sm.results.push({ success: true, index: itemIndex, segmentIndex: item.segmentIndex, isThumbnail: !!item._isThumbnail, mediaUrl: mediaUrl || null, mediaDataUrl: mediaDataUrl || null });
@@ -2957,9 +2967,9 @@ async function verifyAndReuploadMissing() {
         if (result.isThumbnail) {
           await MangoHubAPI.uploadThumbnailImage(sm.projectId, segIdx, blob, fname, sm.apiType);
         } else if (sm.mediaType === 'video') {
-          await MangoHubAPI.uploadVideo(sm.projectId, segIdx, blob, fname, sm.apiType);
+          await MangoHubAPI.uploadVideo(sm.projectId, segIdx, blob, fname, sm.apiType, uploadMetaFor(segIdx));
         } else {
-          await MangoHubAPI.uploadImage(sm.projectId, segIdx, blob, fname, sm.apiType);
+          await MangoHubAPI.uploadImage(sm.projectId, segIdx, blob, fname, sm.apiType, uploadMetaFor(segIdx));
         }
         reuploadedCount++;
         broadcastLog(`검증 재업로드 성공: segment ${segIdx}`, 'success');
@@ -3016,9 +3026,9 @@ async function reuploadItem(segmentIndex) {
     if (result.isThumbnail) {
       await MangoHubAPI.uploadThumbnailImage(sm.projectId, segmentIndex, blob, filename, sm.apiType);
     } else if (sm.mediaType === 'video') {
-      await MangoHubAPI.uploadVideo(sm.projectId, segmentIndex, blob, filename, sm.apiType);
+      await MangoHubAPI.uploadVideo(sm.projectId, segmentIndex, blob, filename, sm.apiType, uploadMetaFor(segmentIndex));
     } else {
-      await MangoHubAPI.uploadImage(sm.projectId, segmentIndex, blob, filename, sm.apiType);
+      await MangoHubAPI.uploadImage(sm.projectId, segmentIndex, blob, filename, sm.apiType, uploadMetaFor(segmentIndex));
     }
     result.success = true;
     result.uploadFailed = false;
