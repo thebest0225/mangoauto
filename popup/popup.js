@@ -531,60 +531,53 @@ function bindEvents() {
   $('#queueSelectAll').addEventListener('change', (e) => {
     $$('.queue-select').forEach(cb => { cb.checked = e.target.checked; });
     updateQueueSelectedCount();
-    // 전체선택 시 퍼센트 버튼 active 해제
-    $$('.qs-pct-btn').forEach(b => b.classList.toggle('active', e.target.checked ? false : false));
+    // 전체선택을 누르면 범위 드롭다운도 '전체' 로 (해제하면 '직접 선택')
+    setQueueRange(e.target.checked ? 'all' : 'custom');
   });
 
   // 대기열 개별 체크 → 전체선택 동기화 (이벤트 위임)
   $('#queueList').addEventListener('change', (e) => {
     if (e.target.classList.contains('queue-select')) {
       updateQueueSelectedCount();
-      // 수동 체크 시 퍼센트 버튼 active 해제
-      $$('.qs-pct-btn').forEach(b => b.classList.remove('active'));
+      // 손으로 고치면 범위 드롭다운은 '직접 선택' — 고른 범위와 실제 체크가 다른데
+      // 범위 이름이 남아 있으면 그 범위대로 돌 거라고 착각하게 된다.
+      setQueueRange('custom');
     }
   });
 
-  // 대기열 범위 선택 (대기열번호 기준: 1~20 / 21~40 / 41~60 / 61~80 / 81~끝)
-  // ⚠️ 큐 위치가 아니라 화면에 표시되는 "대기열번호"(data-num) 기준으로 필터.
-  //    이미 생성된 항목은 큐에서 빠져있으므로, 범위 안에서 "생성 필요한 것"만 선택됨.
-  //    (여러 컴퓨터에서 같은 프로젝트를 1~20 / 21~40 식으로 나눠 작업 가능.)
-  // 범위 버튼: 다중 토글(합집합). 1~22 + 45~ → 두 구간 union.
-  // v1 / 홀수 / 짝수: **단독 선택** — 누르면 다른 버튼 모두 해제 후 자기만 활성.
-  //   범위 버튼을 누르면 단독 모드(v1/odd/even) 는 자동 해제.
-  $$('.qs-pct-btn').forEach(btn => {
-    btn.addEventListener('click', () => {
-      // 수기입력: 범위를 직접 입력받아 range 버튼처럼 동작
-      if (btn.dataset.mode === 'manual') {
-        const raw = prompt('대기열번호 범위 입력 — 예) 26-50, 또는 30 (=1~30)\n※ 영1/영2/이1/이2 와 달리 수기는 "대기열번호" 기준입니다.', btn.dataset.range || '');
-        if (raw == null) return;
-        const m = raw.trim().match(/^(\d+)\s*(?:[-~]\s*(\d+))?$/);
-        if (!m) { alert('형식이 올바르지 않습니다. 예) 26-50 또는 30'); return; }
-        let lo = m[2] ? parseInt(m[1]) : 1;
-        let hi = m[2] ? parseInt(m[2]) : parseInt(m[1]);
+  // 대기열 범위 드롭다운 (2026-12-01 버튼 5개 → 드롭다운 1개)
+  //   영1/영2/이1/이2 = 목록 위에서부터 '개수' 기준 (아래 btnPredicate 주석 참조)
+  //   반자동 31~/41~/51~ · 수기 = '대기열번호' 기준. 망고허브 longform-v2 의 대기열번호는
+  //   화면 번호(seg.index+1)와 같아서, ⑤ 만들기에서 "KIE 앞 30컷" 을 골랐다면 반자동 31~ 이
+  //   정확히 나머지 몫이 된다. 이미 만든 컷은 대기열에서 빠지므로 '생성 필요한 것만' 잡힌다.
+  //   ⚠️ 옛 버튼은 여러 개를 눌러 합집합(영1+영2)이 됐다. 드롭다운은 하나만 고른다 —
+  //      합집합이 필요하면 수기(예: 1-30)로.
+  {
+    const sel = $('#queueRange');
+    let prevVal = sel.value;
+    sel.addEventListener('change', () => {
+      const opt = sel.selectedOptions[0];
+      if (opt?.dataset.mode === 'manual') {
+        const raw = prompt('대기열번호 범위 입력 — 예) 26-50, 31- (31~끝), 또는 30 (=1~30)\n※ 영1/영2/이1/이2 와 달리 수기는 "대기열번호" 기준입니다.', opt.dataset.range || '');
+        const m = raw == null ? null : raw.trim().match(/^(\d+)\s*(?:([-~])\s*(\d*))?$/);
+        if (!m) {
+          if (raw != null) alert('형식이 올바르지 않습니다. 예) 26-50 · 31- · 30');
+          sel.value = prevVal;   // 취소·오류면 직전 선택으로 되돌린다
+          return;
+        }
+        let lo, hi;
+        if (!m[2]) { lo = 1; hi = parseInt(m[1]); }
+        else { lo = parseInt(m[1]); hi = m[3] ? parseInt(m[3]) : Infinity; }
         if (lo > hi) { const t = lo; lo = hi; hi = t; }
-        btn.dataset.rangeLo = String(lo); btn.dataset.rangeHi = String(hi); btn.dataset.range = `${lo}-${hi}`;
-        btn.textContent = `${lo}-${hi}`;   // 칸이 좁아 범위만 표기 (툴팁에 설명)
-        btn.title = `수기 입력 — 대기열번호 ${lo}~${hi}번 중 생성 필요한 것만 선택`;
-        $$('.qs-pct-btn').forEach(b => { if (STANDALONE_MODES.has(b.dataset.mode)) b.classList.remove('active'); });
-        btn.classList.add('active');
-        applyQuickSelect();
-        return;
+        opt.dataset.rangeLo = String(lo);
+        opt.dataset.rangeHi = hi === Infinity ? '' : String(hi);
+        opt.dataset.range = hi === Infinity ? `${lo}-` : `${lo}-${hi}`;
+        opt.textContent = hi === Infinity ? `수기 ${lo}~` : `수기 ${lo}-${hi}`;
       }
-      const isStandalone = STANDALONE_MODES.has(btn.dataset.mode);
-      if (isStandalone) {
-        const willActivate = !btn.classList.contains('active');
-        $$('.qs-pct-btn').forEach(b => b.classList.remove('active'));
-        if (willActivate) btn.classList.add('active');
-      } else {
-        // 범위 버튼 — 단독 모드 버튼들 해제 후 이 범위 토글
-        $$('.qs-pct-btn').forEach(b => {
-          if (STANDALONE_MODES.has(b.dataset.mode)) b.classList.remove('active');
-        });
-        btn.classList.toggle('active');
-      }
+      prevVal = sel.value;
       applyQuickSelect();
     });
-  });
+  }
 
   // Save settings
   $('#saveSettingsBtn').addEventListener('click', saveSettings);
@@ -828,7 +821,7 @@ function updateQueuePreview() {
   // 전체선택 체크박스 초기 상태 + 범위 버튼 활성 상태 초기화 (재렌더 시 stale 방지)
   const selectAll = $('#queueSelectAll');
   if (selectAll) selectAll.checked = true;
-  $$('.qs-pct-btn').forEach(b => b.classList.remove('active'));
+  setQueueRange('all');
   updateQueueSelectedCount();
 }
 
@@ -846,7 +839,12 @@ function updateQueuePreview() {
 //     이2  = 뒤 절반
 //   수기 = 예외적으로 **대기열번호** 기준 (여러 컴퓨터로 1~20 / 21~40 나눠 작업하는 용도).
 //   all/odd/even 은 과거 버튼용 (현재 UI 에는 없지만 호환 유지).
-const STANDALONE_MODES = new Set(['all', 'odd', 'even']);
+//   반자동 31~/41~/51~ = 대기열번호 기준 (data-mode="num", 끝 없음).
+// (2026-12-01) 버튼이 드롭다운 <option> 으로 바뀌었다 — btn 자리에 option 이 들어온다.
+function setQueueRange(v) {
+  const sel = $('#queueRange');
+  if (sel) sel.value = v;
+}
 function btnPredicate(btn, total) {
   const mode = btn.dataset.mode;
   if (mode === 'all') return () => true;
@@ -873,7 +871,10 @@ function btnPredicate(btn, total) {
 function applyQuickSelect() {
   const allCbs = $$('.queue-select');
   if (allCbs.length === 0) return;
-  const activeBtns = $$('.qs-pct-btn.active');
+  const opt = $('#queueRange')?.selectedOptions[0];
+  // '직접 선택' 은 범위가 아니다 — 손으로 고친 체크를 그대로 둔다
+  if (opt?.value === 'custom') return;
+  const activeBtns = opt && opt.dataset.mode ? [opt] : [];
   const selectAll = $('#queueSelectAll');
   if (activeBtns.length === 0) {
     // 활성 범위 없음 → 전체 선택 (기본 상태)

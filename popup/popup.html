@@ -233,11 +233,23 @@
               <span class="label" style="margin:0">대기열</span>
             </label>
             <div id="queueQuickSelect" class="qs-row">
-              <button class="qs-pct-btn" data-mode="pos" data-pos-lo="1" data-pos-hi="14" title="영상 1구간 — 목록 위에서부터 1~14번째 (14개)">영1</button>
-              <button class="qs-pct-btn" data-mode="pos" data-pos-lo="15" data-pos-hi="30" title="영상 2구간 — 목록 위에서부터 15~30번째 (16개)">영2</button>
-              <button class="qs-pct-btn" data-mode="pct1" title="이미지 앞쪽 절반 — 목록 위에서부터 앞 50%">이1</button>
-              <button class="qs-pct-btn" data-mode="pct2" title="이미지 뒤쪽 절반 — 목록 뒤 50%">이2</button>
-              <button class="qs-pct-btn" data-mode="manual" title="대기열번호로 범위 직접 입력 (예: 26-50, 또는 30=1~30)">수기</button>
+              <!-- (2026-12-01) 버튼 5개 → 드롭다운. 반자동 = 망고허브 ⑤ 만들기에서
+                   "KIE 앞 30/40/50컷 + 나머지 망고오토" 를 고른 프로젝트의 나머지 몫.
+                   반자동·수기는 대기열번호(= 망고허브 화면 번호) 기준이라 KIE 범위와 정확히 맞물린다. -->
+              <select id="queueRange" class="qs-select" title="대기열 범위 선택">
+                <option value="all">전체</option>
+                <option value="custom" hidden>직접 선택</option>
+                <option value="v1" data-mode="pos" data-pos-lo="1" data-pos-hi="14">영1 (위 1~14개)</option>
+                <option value="v2" data-mode="pos" data-pos-lo="15" data-pos-hi="30">영2 (위 15~30개)</option>
+                <option value="i1" data-mode="pct1">이1 (앞 절반)</option>
+                <option value="i2" data-mode="pct2">이2 (뒤 절반)</option>
+                <optgroup label="반자동 (KIE 앞쪽 이후)">
+                  <option value="s31" data-mode="num" data-range-lo="31" data-range-hi="">반자동 31~</option>
+                  <option value="s41" data-mode="num" data-range-lo="41" data-range-hi="">반자동 41~</option>
+                  <option value="s51" data-mode="num" data-range-lo="51" data-range-hi="">반자동 51~</option>
+                </optgroup>
+                <option value="manual" data-mode="manual">수기 입력…</option>
+              </select>
               <span id="queueCount" class="queue-count">0개</span>
             </div>
           </div>
