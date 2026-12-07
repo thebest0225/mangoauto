@@ -77,7 +77,7 @@
       console.warn(LOG_PREFIX, `🖱️ CODE CLICK 스택:`, new Error().stack);
     }
 
-    if (href && !href.includes('grok.com/imagine')) {
+    if (href && grokPathKind(href) === 'other') {
       console.error(LOG_PREFIX, `🚨🚨🚨 외부 네비게이션 클릭! href=${href}`);
       showToast(`🚨 외부 클릭: ${text.substring(0, 20)}`, 'error');
     }
@@ -141,12 +141,16 @@
       showToast(`EXECUTE_PROMPT 수신! mode=${msg.settings?._mode}, hasImage=${!!msg.sourceImageDataUrl}`, 'info');
 
       // 올바른 페이지인지 먼저 확인 (project 등 엉뚱한 페이지면 즉시 에러 반환)
+      //   홈(/imagine 또는 grok.com/ 새 채팅)·결과(/imagine/post, /c/) 는 정상이다.
+      //   그 밖(/project 등)일 때만 기억해 둔 홈으로 보낸다. (홈 2곳 — 2026-12-07)
       const url = window.location.href;
-      if (!url.includes('grok.com/imagine')) {
-        console.log(LOG_PREFIX, `Wrong page detected: ${url}, navigating to /imagine`);
-        showToast(`잘못된 페이지: ${url.substring(0, 40)}... → /imagine 이동`, 'warn');
-        sendResponse({ ok: false, error: 'WRONG_PAGE: /imagine이 아닙니다. 페이지 이동 후 재시도 필요.' });
-        window.location.href = 'https://grok.com/imagine';
+      rememberGrokHome();
+      if (grokPathKind(url) === 'other') {
+        const home = getGrokHomeUrl();
+        console.log(LOG_PREFIX, `Wrong page detected: ${url}, navigating to ${home}`);
+        showToast(`잘못된 페이지: ${url.substring(0, 40)}... → ${home} 이동`, 'warn');
+        sendResponse({ ok: false, error: `WRONG_PAGE: 그록 생성 페이지가 아닙니다 (${home} 로 이동). 재시도 필요.` });
+        window.location.href = home;
         return false;
       }
 
@@ -579,7 +583,7 @@
       try {
         if (!isOnMainPage()) {
           console.log(LOG_PREFIX, '메인 페이지로 직접 이동...');
-          window.location.href = 'https://grok.com/imagine';
+          window.location.href = getGrokHomeUrl();
         }
       } catch (e) {
         console.warn(LOG_PREFIX, 'Recovery failed:', e.message);
@@ -1169,7 +1173,7 @@
   //   → post 페이지에서는 Escape 를 쏘지 않는다.
   function dismissBlockingDialog() {
     const urlBefore = location.href;
-    const onPost = /\/imagine\/post\//.test(urlBefore);
+    const onPost = /\/imagine\/post\/|\/c\//.test(urlBefore);  // /c/ = 새 채팅 홈의 결과
     const vw = window.innerWidth || 1200, vh = window.innerHeight || 800;
     let closed = false;
     const dialogs = document.querySelectorAll('[role="dialog"], [role="alertdialog"]');
@@ -1590,30 +1594,79 @@
 
   // ─── Page Navigation ───
 
+  // 🔑 2026-12-07 — 그록 '생성 홈' 이 두 곳이 됐다.
+  //   ① grok.com/imagine          (예전 방식, 결과는 /imagine/post/{id})
+  //   ② grok.com/  (일반 새 채팅)  컴포저에 'Video' 칩 → 이미지 첨부 + 프롬프트 → 생성.
+  //      결과는 채팅 /c/{id} 로 간다.
+  //   계정·시점에 따라 둘 중 한쪽에서만 만들어지는 경우가 있어서 ★한쪽으로 고정하면 안 된다★.
+  //   예전엔 /imagine 이 아니면 전부 '잘못된 페이지' 로 보고 /imagine 으로 끌고 갔다 → 새 UI 에서 막힘.
+  //   → 사용자가 작업을 시작한 페이지를 '홈' 으로 기억하고, 복귀도 그 홈으로 한다.
+  //     (background 가 새 탭을 열 때도 같은 값을 쓰도록 chrome.storage 에도 적는다)
+  const GROK_HOME_KEY = 'grokHomeUrl';
+  const GROK_HOME_IMAGINE = 'https://grok.com/imagine';
+  const GROK_HOME_ROOT = 'https://grok.com/';
+  let _grokHomeUrl = null;
+  try { _grokHomeUrl = localStorage.getItem('mangoauto_' + GROK_HOME_KEY); } catch (_) {}
+
+  // 현재 경로 종류: imagine-home | root-home | imagine-post | chat | other
+  function grokPathKind(href) {
+    let u;
+    try { u = new URL(href || window.location.href); } catch (_) { return 'other'; }
+    if (!/(^|\.)grok\.com$/.test(u.hostname)) return 'other';
+    const p = u.pathname.replace(/\/+$/, '') || '/';
+    if (p === '/') return 'root-home';
+    if (p === '/imagine') return 'imagine-home';
+    if (p.startsWith('/imagine/')) return 'imagine-post';   // /imagine/post/{id}, /imagine/{id}
+    if (p.startsWith('/c/')) return 'chat';                 // 새 채팅 홈에서 생성한 결과
+    return 'other';                                         // /project, /files 등
+  }
+
+  function getGrokHomeUrl() {
+    return _grokHomeUrl === GROK_HOME_ROOT ? GROK_HOME_ROOT : GROK_HOME_IMAGINE;
+  }
+
+  // 지금 홈 페이지에 있으면 그걸 홈으로 기억한다. 홈이 아니면 아무것도 안 바꾼다.
+  function rememberGrokHome() {
+    const kind = grokPathKind();
+    const home = kind === 'root-home' ? GROK_HOME_ROOT : kind === 'imagine-home' ? GROK_HOME_IMAGINE : null;
+    if (!home || home === _grokHomeUrl) return;
+    _grokHomeUrl = home;
+    try { localStorage.setItem('mangoauto_' + GROK_HOME_KEY, home); } catch (_) {}
+    try { chrome.storage.local.set({ [GROK_HOME_KEY]: home }); } catch (_) {}
+    console.log(LOG_PREFIX, `그록 홈 = ${home}`);
+  }
+
   function isOnMainPage() {
-    // Main page: grok.com/imagine (not /post/)
-    const url = window.location.href;
-    return url.includes('grok.com/imagine') && !url.includes('/post/');
+    // 홈 2곳 모두 '메인' 이다 (위 주석 참조)
+    const k = grokPathKind();
+    return k === 'imagine-home' || k === 'root-home';
   }
 
   function isOnResultPage() {
-    // Result page: grok.com/imagine/post/{UUID}
-    return window.location.href.includes('grok.com/imagine/post/');
+    const k = grokPathKind();
+    return k === 'imagine-post' || k === 'chat';
   }
 
   async function ensureMainPage() {
     if (isOnMainPage()) {
-      console.log(LOG_PREFIX, 'On /imagine page - ready');
+      rememberGrokHome();
+      console.log(LOG_PREFIX, `On home page (${location.pathname}) - ready`);
       await delay(500);
       return;
     }
 
-    // 1) SPA 라우팅 우선 시도 — 사이드바의 "Imagine" 링크 클릭 (페이지 리로드 X, 빠름)
-    const sidebarLinks = document.querySelectorAll('a[href="/imagine"], a[href="https://grok.com/imagine"]');
+    const homeUrl = getGrokHomeUrl();
+    const homeIsRoot = homeUrl === GROK_HOME_ROOT;
+
+    // 1) SPA 라우팅 우선 시도 — 사이드바 링크 클릭 (페이지 리로드 X, 빠름)
+    //    /imagine 홈이면 'Imagine' 링크, 새 채팅 홈이면 '/' 링크(사이드바 '새 채팅')
+    const sidebarLinks = homeIsRoot
+      ? document.querySelectorAll('a[href="/"], a[href="https://grok.com/"], a[href="https://grok.com"]')
+      : document.querySelectorAll('a[href="/imagine"], a[href="https://grok.com/imagine"]');
     for (const a of sidebarLinks) {
       const rect = a.getBoundingClientRect();
       if (rect.width > 0 && rect.height > 0) {
-        console.log(LOG_PREFIX, 'SPA 라우팅: Imagine 사이드바 링크 클릭');
+        console.log(LOG_PREFIX, `SPA 라우팅: 홈 링크 클릭 (${a.getAttribute('href')})`);
         a.click();
         // SPA 라우팅 후 URL 변경 대기 (최대 3초)
         for (let i = 0; i < 30; i++) {
@@ -1628,9 +1681,9 @@
       }
     }
 
-    // 2) SPA 실패 → 헤더 ← 뒤로가기 버튼 시도
+    // 2) SPA 실패 → 헤더 ← 뒤로가기 버튼 시도 (/imagine/post 에만 있다)
     const backBtn = document.querySelector('button[aria-label*="back" i], button[aria-label*="뒤로" i]');
-    if (backBtn && isOnResultPage()) {
+    if (backBtn && grokPathKind() === 'imagine-post') {
       console.log(LOG_PREFIX, '← 뒤로가기 버튼 클릭');
       backBtn.click();
       for (let i = 0; i < 20; i++) {
@@ -1644,10 +1697,10 @@
     }
 
     // 3) 최후의 수단 — window.location.href (페이지 리로드, content script 중단됨)
-    console.warn(LOG_PREFIX, 'SPA / back 모두 실패 — location.href 직접 이동 (스크립트 재로드 필요)');
-    window.location.href = 'https://grok.com/imagine';
+    console.warn(LOG_PREFIX, `SPA / back 모두 실패 — ${homeUrl} 로 직접 이동 (스크립트 재로드 필요)`);
+    window.location.href = homeUrl;
     await delay(10000);
-    throw new Error('/imagine으로 이동 중...');
+    throw new Error(`${homeUrl} 로 이동 중...`);
   }
 
   // Wait for an element to appear
@@ -1703,6 +1756,10 @@
     while (Date.now() - start < timeout) {
       if (shouldStop) throw new Error('사용자에 의해 중지됨');  // 새 작업이 오면 즉시 빠져나감
       if (!isOnMainPage()) return true;
+      // 새 채팅 홈(grok.com/)은 전송 후 /c/{id} 로 가는 게 보통이지만, 주소가 늦게 바뀌거나
+      // 안 바뀔 수도 있다(확인 못 함). 진행률이 보이면 결과 대기로 넘어간다.
+      // /imagine 홈에는 적용하지 않는다 — 기존 동작을 바꾸지 않기 위해.
+      if (grokPathKind() === 'root-home' && isVideoStillGenerating()) return true;
       await delay(1000);
     }
     throw new Error('Result page navigation timeout');

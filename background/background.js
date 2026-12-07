@@ -1519,6 +1519,18 @@ async function ensureTargetTabs(platform, count) {
     ]
   };
 
+  // 🔑 2026-12-07 그록 생성 홈이 두 곳(/imagine, grok.com/ 새 채팅)이 됐다.
+  //   content/grok.js 가 사용자가 작업한 홈을 storage 'grokHomeUrl' 에 적어 둔다 → 그걸 연다.
+  //   열린 탭을 찾을 때는 두 홈과 결과 페이지(/imagine/post, /c/) 를 모두 본다.
+  if (platform === 'grok') {
+    let home = 'https://grok.com/imagine';
+    try { home = (await chrome.storage.local.get('grokHomeUrl')).grokHomeUrl || home; } catch (_) {}
+    urls.grok = home;
+    lookupPatterns.grok = home === 'https://grok.com/'
+      ? ['https://grok.com/', 'https://grok.com/c/*', 'https://grok.com/imagine*']
+      : ['https://grok.com/imagine*', 'https://grok.com/', 'https://grok.com/c/*'];
+  }
+
   const targetUrl = urls[platform];
   if (!targetUrl) throw new Error('Unknown platform: ' + platform);
 
@@ -2513,10 +2525,14 @@ async function handleSequentialComplete(mediaDataUrl, mediaUrl, uiDownloaded = f
       let curUrl = '';
       try { const t = await chrome.tabs.get(tabId); curUrl = t?.url || ''; } catch (_) {}
       const isGrok = sm.platform === 'grok' || /grok\.com/i.test(curUrl);
-      const driftedAway = isGrok && !/grok\.com\/imagine\/?($|\?)/i.test(curUrl); // /imagine 외 (post 등)
-      if (isGrok && (driftedAway || /\/post\//i.test(curUrl))) {
-        broadcastLog(`프레임→영상: Grok 결과 페이지(${curUrl.slice(0, 60)}) → 생성 페이지(/imagine)로 이동`, 'info');
-        await chrome.tabs.update(tabId, { url: 'https://grok.com/imagine' });
+      // 홈 = /imagine 또는 grok.com/ (새 채팅). 둘 다 '깨끗한 생성 페이지' 다 (2026-12-07).
+      const onGrokHome = /grok\.com\/(imagine\/?)?($|\?)/i.test(curUrl);
+      const driftedAway = isGrok && !onGrokHome; // 홈 외 (/imagine/post, /c/ 등)
+      if (isGrok && driftedAway) {
+        let grokHome = 'https://grok.com/imagine';
+        try { grokHome = (await chrome.storage.local.get('grokHomeUrl')).grokHomeUrl || grokHome; } catch (_) {}
+        broadcastLog(`프레임→영상: Grok 결과 페이지(${curUrl.slice(0, 60)}) → 생성 홈(${grokHome})으로 이동`, 'info');
+        await chrome.tabs.update(tabId, { url: grokHome });
       } else {
         broadcastLog('프레임→영상/이미지 모드: 다음 작업 전 탭 새로고침 (이전 이미지 잔존 방지)', 'info');
         await chrome.tabs.reload(tabId);
