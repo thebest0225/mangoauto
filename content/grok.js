@@ -329,7 +329,7 @@
           showToast('Step 4: 비디오 프롬프트 입력...', 'info');
           grokPopupLog('Step 4: 프롬프트 입력', 'info');
           // @참조 칩이 이미 있으면 그 뒤에 프롬프트 append (전체 selectAll+delete 하면 칩도 지워짐)
-          await typePromptAppend(withVideoPrefix(prompt), imgCount > 1);
+          await typePromptAppend(withVideoPrefix(prompt, true), imgCount > 1);
           await delay(500);
         }
         checkStopped();
@@ -457,7 +457,7 @@
 
         // Step 2: 프롬프트 입력 + 제출 → 바로 영상 생성
         showToast('Step 2: 프롬프트 입력...', 'info');
-        await typePrompt(withVideoPrefix(prompt || ''));
+        await typePrompt(withVideoPrefix(prompt || '', false));
         await delay(800 + Math.random() * 500);
 
         const submitted = await tryClickSubmit();
@@ -1637,16 +1637,20 @@
   }
 
   // 🔑 2026-12-07 — 새 채팅 홈(grok.com/)은 프롬프트만 넣으면 ★이미지★ 가 나온다(운영자 실측).
-  //   Video 칩이 켜져 있어도 그렇다. 프롬프트 맨 앞에 'create video 720p 10s' 를 적어야 영상이 된다.
+  //   Video 칩이 켜져 있어도 그렇다. 프롬프트 맨 앞에 영상 지시문을 적어야 영상이 된다.
+  //   · 프레임→영상(이미지 첨부): 'create a video from image 720p 10s'  (운영자 지정, v2.11.2)
+  //   · 텍스트→영상(첨부 없음)  : 'create a video 720p 10s'  — 첨부가 없는데 'from image' 는 맞지 않아서
   //   /imagine 홈은 모드 버튼으로 영상이 되므로 붙이지 않는다(기존 동작 유지).
-  //   이미 'create video' 로 시작하면 중복으로 붙이지 않는다.
-  const GROK_CHAT_VIDEO_PREFIX = 'create video 720p 10s';
-  function withVideoPrefix(prompt) {
+  //   이미 'create (a) video' 로 시작하면 중복으로 붙이지 않는다.
+  const GROK_CHAT_VIDEO_PREFIX_IMAGE = 'create a video from image 720p 10s';
+  const GROK_CHAT_VIDEO_PREFIX_TEXT = 'create a video 720p 10s';
+  function withVideoPrefix(prompt, fromImage) {
     const p = String(prompt || '').trim();
     if (getGrokHomeUrl() !== GROK_HOME_ROOT) return p;
-    if (/^create\s+video\b/i.test(p)) return p;
-    const out = p ? `${GROK_CHAT_VIDEO_PREFIX} ${p}` : GROK_CHAT_VIDEO_PREFIX;
-    try { grokPopupLog(`새 채팅 홈 → 프롬프트 앞에 '${GROK_CHAT_VIDEO_PREFIX}' 붙임`, 'info'); } catch (_) {}
+    if (/^create\s+(a\s+)?video\b/i.test(p)) return p;
+    const prefix = fromImage ? GROK_CHAT_VIDEO_PREFIX_IMAGE : GROK_CHAT_VIDEO_PREFIX_TEXT;
+    const out = p ? `${prefix} ${p}` : prefix;
+    try { grokPopupLog(`새 채팅 홈 → 프롬프트 앞에 '${prefix}' 붙임`, 'info'); } catch (_) {}
     return out;
   }
 
