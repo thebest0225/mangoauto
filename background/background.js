@@ -1360,7 +1360,9 @@ broadcastLog(`자동화 시작: source=${source}, platform=${platform}, mode=${m
         const existingField = mediaType === 'video' ? 'video_url' : 'image_url';
 
         if (!seg[promptField]) continue;
-        if (skipCompleted && seg[existingField]) continue;
+        // 2026-12-07 서버가 영상 없는 AI 영상 컷에도 그래픽을 먼저 구워 video_url 이 찬다 — 원본 영상이 아직이면 video_wanted=true. 그걸 '영상 있음' 으로 치지 않는다.
+        const _done = !!seg[existingField] && !(mediaType === 'video' && seg.video_wanted === true);
+        if (skipCompleted && _done) continue;
 
         const item = {
           segmentIndex: seg.index,
@@ -2963,7 +2965,8 @@ async function verifyAndReuploadMissing() {
         exists = !!thumbImages[String(segIdx)];
       } else {
         const seg = segMap.get(segIdx);
-        exists = !!(seg && seg[field]);
+        // 2026-12-07 서버가 영상 없는 AI 영상 컷에도 그래픽을 먼저 구워 video_url 이 찬다 — 원본 영상이 아직이면 video_wanted=true. 그걸 '영상 있음' 으로 치지 않는다.
+        exists = !!(seg && seg[field]) && !(field === 'video_url' && seg.video_wanted === true);
       }
 
       if (exists) continue;
