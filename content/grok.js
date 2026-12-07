@@ -329,7 +329,7 @@
           showToast('Step 4: 비디오 프롬프트 입력...', 'info');
           grokPopupLog('Step 4: 프롬프트 입력', 'info');
           // @참조 칩이 이미 있으면 그 뒤에 프롬프트 append (전체 selectAll+delete 하면 칩도 지워짐)
-          await typePromptAppend(prompt, imgCount > 1);
+          await typePromptAppend(withVideoPrefix(prompt), imgCount > 1);
           await delay(500);
         }
         checkStopped();
@@ -457,7 +457,7 @@
 
         // Step 2: 프롬프트 입력 + 제출 → 바로 영상 생성
         showToast('Step 2: 프롬프트 입력...', 'info');
-        await typePrompt(prompt || '');
+        await typePrompt(withVideoPrefix(prompt || ''));
         await delay(800 + Math.random() * 500);
 
         const submitted = await tryClickSubmit();
@@ -1634,6 +1634,20 @@
     try { localStorage.setItem('mangoauto_' + GROK_HOME_KEY, home); } catch (_) {}
     try { chrome.storage.local.set({ [GROK_HOME_KEY]: home }); } catch (_) {}
     console.log(LOG_PREFIX, `그록 홈 = ${home}`);
+  }
+
+  // 🔑 2026-12-07 — 새 채팅 홈(grok.com/)은 프롬프트만 넣으면 ★이미지★ 가 나온다(운영자 실측).
+  //   Video 칩이 켜져 있어도 그렇다. 프롬프트 맨 앞에 'create video 720p 10s' 를 적어야 영상이 된다.
+  //   /imagine 홈은 모드 버튼으로 영상이 되므로 붙이지 않는다(기존 동작 유지).
+  //   이미 'create video' 로 시작하면 중복으로 붙이지 않는다.
+  const GROK_CHAT_VIDEO_PREFIX = 'create video 720p 10s';
+  function withVideoPrefix(prompt) {
+    const p = String(prompt || '').trim();
+    if (getGrokHomeUrl() !== GROK_HOME_ROOT) return p;
+    if (/^create\s+video\b/i.test(p)) return p;
+    const out = p ? `${GROK_CHAT_VIDEO_PREFIX} ${p}` : GROK_CHAT_VIDEO_PREFIX;
+    try { grokPopupLog(`새 채팅 홈 → 프롬프트 앞에 '${GROK_CHAT_VIDEO_PREFIX}' 붙임`, 'info'); } catch (_) {}
+    return out;
   }
 
   function isOnMainPage() {
