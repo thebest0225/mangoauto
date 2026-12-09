@@ -307,7 +307,10 @@
         // 업로드 완료 대기 (로딩 스피너 사라질 때까지) — 미완료 시 전송 비활성
         await waitForImageUploadComplete(20000);
         // 중복 정리 — 2장 이상이면 1장만 남김 (dedupe 는 attachImage 내부에서도 1회 실행됨)
-        const imgCount = countAttachedImages();
+        let imgCount = countAttachedImages();
+        // 🪤 2026-12-09 업로드가 끝난 뒤 두 번째 칩이 늦게 뜨기도 한다 — 전송 전에 다시 세서 정리
+        if (imgCount >= 2) imgCount = await dedupeAttachments();
+        if (imgCount === 0) throw new Error('이미지 첨부 0장 — 프롬프트만 전송되는 것을 막음');
         showToast(`이미지 첨부 완료! (${imgCount}장)`, 'success');
         grokPopupLog(`Step 3: 첨부 완료 ${imgCount}장 · url=${location.pathname}`, 'info');
         // 🔑 이 시점의 URL 이 '작업 페이지' 다. 드롭이면 /imagine 그대로, file input 이면
@@ -2427,7 +2430,7 @@
     }
     if (cnt <= 1) {
       console.log(LOG_PREFIX, `[dedupe] 첨부 ${cnt}장 — 정상`);
-      return;
+      return cnt;
     }
     console.warn(LOG_PREFIX, `⚠️ 중복 첨부 감지 (${cnt}장) → 초과분 삭제 시도`);
     // 초과분 (cnt-1)개 삭제 — 여러 패스로 확실히
@@ -2436,17 +2439,26 @@
       if (now <= 1) break;
       const btns = findAttachmentRemoveButtons();
       if (!btns.length) break;
-      // 첫번째 삭제 버튼만 (보통 먼저 들어온 중복) 클릭 후 재확인
-      try { MangoDom.simulateClick(btns[0]); await delay(500); } catch (_) {}
+      // 첫번째 삭제 버튼만 (보통 먼저 들어온 중복) 클릭 후 재확인 — 한 번에 하나씩만 지워 0장이 되지 않게
+      try { MangoDom.simulateClick(btns[0]); await delay(700); } catch (_) {}
     }
-    console.log(LOG_PREFIX, `중복 정리 후 ${countAttachedImages()}장`);
+    const left = countAttachedImages();
+    console.log(LOG_PREFIX, `중복 정리 후 ${left}장`);
+    grokPopupLog(`Step 3: 중복 첨부 ${cnt}장 → 정리 후 ${left}장`, left === 1 ? 'info' : 'warn');
+    return left;
   }
 
   // 외부 진입점 — 내부 첨부 후 중복 정리까지 보장.
   async function attachImage(imageDataUrl) {
     const ok = await _attachImageInner(imageDataUrl);
     if (ok) {
-      try { await dedupeAttachments(); } catch (_) {}
+      let left = 1;
+      try { left = await dedupeAttachments(); } catch (_) {}
+      // 🪤 정리하다 0장이 되면 프롬프트만 전송돼 '이미지 없는 영상' 요청이 된다 — 차라리 실패로 멈춘다
+      if (left === 0 && isOnMainPage()) {
+        grokPopupLog('Step 3: 중복 정리 뒤 첨부 0장 — 전송하지 않고 실패 처리', 'error');
+        return false;
+      }
     }
     return ok;
   }
@@ -2475,7 +2487,8 @@
         const preTargets = findDropTargets();
         for (const target of preTargets.slice(0, 4)) {
           await dispatchRobustDrop(target, file);
-          await delay(2500);
+          // 업로드가 늦게 칩으로 뜬다 — 2.5초 통으로 기다리지 말고 폴링해서 붙는 즉시 다음 대상에 또 떨구지 않게
+          for (let w = 0; w < 10 && !checkImageAttached(); w++) await delay(300);
           if (checkImageAttached()) {
             const stayed = isOnMainPage();
             console.log(LOG_PREFIX, '✅ Strategy -1 (drop) 첨부 성공');
@@ -2486,6 +2499,12 @@
             grokPopupLog(`Step 3: 드롭 후 페이지 이동됨 (${location.pathname})`, 'warn');
             return true;
           }
+        }
+        // 늦게 뜬 칩까지 한 번 더 — 여기서 놓치면 붙여넣기가 두 번째 칩을 만든다
+        await delay(1500);
+        if (checkImageAttached()) {
+          grokPopupLog(`Step 3: 드롭 첨부 늦게 확인 · url=${location.pathname}`, 'info');
+          return true;
         }
         grokPopupLog('Step 3: 드롭 실패 → file input 으로 폴백', 'warn');
       } catch (e) {
@@ -2836,8 +2855,20 @@
     return true;
   }
 
+  // 🪤 2026-12-09 그록 새 채팅 UI 의 첨부 칩은 `aria-label="image-123.png 제거"` 버튼만 있다 —
+  //    '삭제' 글자도, attach/preview/thumb 클래스도 없고 썸네일은 업로드 뒤 https 주소라 blob 검사에도 안 걸린다.
+  //    그래서 checkImageAttached 가 드롭 성공을 못 보고(대상 4곳 × 2.5초 = 12초 뒤 '드롭 실패') 붙여넣기로 한 장을 더 넣었고,
+  //    dedupe 도 칩을 못 세 '1장 — 정상' 으로 두 장째 전송 → 영상 생성 실패. 칩은 ★파일 이름이 든 제거 버튼★ 으로 센다.
+  const _CHIP_RE = /\.(png|jpe?g|webp|gif)\b.*(제거|삭제|remove)|(제거|삭제|remove).*\.(png|jpe?g|webp|gif)\b/i;
+  function findAttachChipRemoveButtons() {
+    return Array.from(document.querySelectorAll('button[aria-label]'))
+      .filter(b => _CHIP_RE.test(b.getAttribute('aria-label') || '') && b.getBoundingClientRect().width > 0);
+  }
+
   // 첨부된 이미지 미리보기의 삭제(X) 버튼들을 모두 찾기 — 리뉴얼 UI 의 X 아이콘 포함.
   function findAttachmentRemoveButtons() {
+    const chips = findAttachChipRemoveButtons();
+    if (chips.length) return chips;   // 새 UI — 칩 버튼이 정확하다(아래 휴리스틱은 근처 img 가 없으면 놓친다)
     const out = [];
     const buttons = Array.from(document.querySelectorAll('button'));
     for (const btn of buttons) {
@@ -2936,6 +2967,8 @@
       if (src && !seen.has(src)) seen.add(src);
     });
     n = Math.max(n, seen.size);
+    // 새 UI 첨부 칩 — 같은 파일이 두 칩으로 들어가도(드롭+붙여넣기) 칩 수로 잡힌다(썸네일 src 로는 1장으로 보였다)
+    n = Math.max(n, findAttachChipRemoveButtons().length);
     // 사니티: 컴포저에 10장 넘게 잡히면 스코프가 틀린 것이다. file input 개수로 되돌린다.
     // (이 값이 틀리면 @참조 경로로 새고 dedupe 가 엉뚱한 버튼을 누른다 — 실제로 물렸다)
     if (n > 10) {
@@ -2958,6 +2991,9 @@
       console.log(LOG_PREFIX, 'checkImageAttached: file input has', fileInput.files.length, 'files');
       return true;
     }
+
+    // Check 1.5: 새 UI 첨부 칩(파일 이름 + 제거)
+    if (findAttachChipRemoveButtons().length > 0) return true;
 
     // Check 2: delete/remove button (appears when image is attached)
     const buttons = document.querySelectorAll('button');
