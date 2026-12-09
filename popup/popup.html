@@ -235,7 +235,8 @@
             <div id="queueQuickSelect" class="qs-row">
               <!-- (2026-12-01) 버튼 5개 → 드롭다운. 반자동 = 망고허브 ⑤ 만들기에서
                    "KIE 앞 30/40/50컷 + 나머지 망고오토" 를 고른 프로젝트의 나머지 몫.
-                   반자동·수기는 대기열번호(= 망고허브 화면 번호) 기준이라 KIE 범위와 정확히 맞물린다. -->
+                   (2026-12-09) 반자동은 영1/영2 처럼 '위에서부터 개수' 기준 — 31~ = 위에서 31번째부터.
+                   수기만 대기열번호 기준. -->
               <select id="queueRange" class="qs-select" title="대기열 범위 선택">
                 <option value="all">전체</option>
                 <option value="custom" hidden>직접 선택</option>
@@ -244,9 +245,9 @@
                 <option value="i1" data-mode="pct1">이1 (앞 절반)</option>
                 <option value="i2" data-mode="pct2">이2 (뒤 절반)</option>
                 <optgroup label="반자동 (KIE 앞쪽 이후)">
-                  <option value="s31" data-mode="num" data-range-lo="31" data-range-hi="">반자동 31~</option>
-                  <option value="s41" data-mode="num" data-range-lo="41" data-range-hi="">반자동 41~</option>
-                  <option value="s51" data-mode="num" data-range-lo="51" data-range-hi="">반자동 51~</option>
+                  <option value="s31" data-mode="pos" data-pos-lo="31" data-pos-hi="">반자동 31~</option>
+                  <option value="s41" data-mode="pos" data-pos-lo="41" data-pos-hi="">반자동 41~</option>
+                  <option value="s51" data-mode="pos" data-pos-lo="51" data-pos-hi="">반자동 51~</option>
                 </optgroup>
                 <option value="manual" data-mode="manual">수기 입력…</option>
               </select>
