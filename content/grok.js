@@ -192,6 +192,25 @@
     }
   });
 
+  // 🪤 2026-12-16 — 새 채팅 홈(grok.com/)에서 영상이 ★두 개씩★ 만들어지고 크레딧이 두 배로 나갔다.
+  //   전송은 이미 됐는데 그 뒤 단계(결과 대기·URL 추출 등)에서 오류가 나면, 백그라운드가
+  //   같은 항목을 처음부터 다시 보낸다(기본 재시도 2회 = 정확히 2개). 새 채팅은 결과 화면이
+  //   /imagine 과 달라 전송 뒤 단계가 실패하기 쉽고, 전송 뒤 페이지가 다시 로드되면 응답 자체가
+  //   끊겨(sendToTab 실패) 역시 재시도로 간다.
+  //   → 전송이 확인된 순간 백그라운드에 알린다(GROK_SUBMITTED). 메시지로 먼저 보내 두므로
+  //     그 뒤 페이지가 다시 로드돼도 기록은 남는다. 백그라운드는 그 항목을 재생성하지 않는다.
+  let _taskSubmitted = false;
+  function markGrokSubmitted(how) {
+    _taskSubmitted = true;
+    try { chrome.runtime.sendMessage({ type: 'GROK_SUBMITTED', how }); } catch (_) {}
+  }
+
+  // 검열은 기존 정책(LLM 수정 후 재시도)을 그대로 따른다. 그 외 전송 뒤 실패는 재생성 금지 표시.
+  function _grokErrCode(err) {
+    if (err instanceof ModerationError) return 'MODERATED';
+    return _taskSubmitted ? 'SUBMITTED_NO_RESULT' : '';
+  }
+
   async function handleExecutePrompt(msg) {
     if (isProcessing) {
       // 🔑 새 작업이 오면 이전 작업(zombie)을 먼저 **중단 신호** 로 끊는다.
@@ -213,6 +232,7 @@
     }
     isProcessing = true;
     shouldStop = false; // 새 작업 시작 시 중지 플래그 리셋 (위 중단 신호 해제)
+    _taskSubmitted = false;  // 이번 작업에서 그록에 영상 요청을 보냈는가 (재생성 차단 근거)
     // 🚨 작업 중에는 공용 다이얼로그 자동닫기를 끈다.
     //    shared-dom 의 MangoDialogDismisser 는 4초마다 [role="dialog"]/[class*="modal"] 안의
     //    '확인/계속/닫기/OK/Yes' 포함 버튼을 무조건 클릭한다. 리뉴얼된 그록 UI 에선
@@ -364,6 +384,7 @@
           showToast('Step 5: 이미 생성 중 — 전송 skip', 'warn');
           grokPopupLog(`⚠️ Step 5: '이미 생성 중' 으로 판정해 전송을 건너뜀 (auto=${isAutoGenerating()}, video=${isVideoStillGenerating()}) — 오탐이면 여기가 원인`, 'warn');
           window.__mangoauto_lastGrokSubmitMs = Date.now();
+          markGrokSubmitted('already-generating');
         } else {
           // 🔑 작업 페이지를 벗어났으면 전송하지 않는다.
           //   예전엔 '/imagine/post/ 가 아니면 중단' 이었는데, 드래그앤드롭 첨부가 도입되면서
@@ -376,6 +397,7 @@
           showToast('Step 5: 전송...', 'info');
           const submitted = await tryClickSubmit();
           if (!submitted) throw new Error('전송 실패 — 파란 화살표(전송) 버튼을 찾지 못했습니다');
+          markGrokSubmitted('i2v');
         }
         checkStopped();
 
@@ -465,6 +487,7 @@
 
         const submitted = await tryClickSubmit();
         if (!submitted) throw new Error('제출 실패');
+        markGrokSubmitted('t2v');
 
         await waitForResultPage(timeoutMs);
         await delay(3000);
@@ -576,7 +599,7 @@
         chrome.runtime.sendMessage({
           type: 'GENERATION_ERROR',
           error: err.message,
-          errorCode: err instanceof ModerationError ? 'MODERATED' : ''
+          errorCode: _grokErrCode(err)
         });
       }
 
@@ -592,7 +615,7 @@
         console.warn(LOG_PREFIX, 'Recovery failed:', e.message);
       }
 
-      return { error: err.message, errorCode: err instanceof ModerationError ? 'MODERATED' : '' };
+      return { error: err.message, errorCode: _grokErrCode(err) };
     } finally {
       isProcessing = false;
       try { window.MangoDialogDismisser?.resume(); } catch (_) {}
@@ -2173,6 +2196,10 @@
 
     // 클릭 전 상태 스냅샷 — 클릭이 실제로 먹었는지 판정하는 기준이 된다
     const urlBefore = location.href;
+    // 🪤 2026-12-16 — 새 채팅 홈은 전송 뒤 /c/{id} 로 바뀌는 게 /imagine 보다 늦을 수 있다.
+    //   6초 안에 흔적을 못 보면 아래에서 ★다른 버튼을 한 번 더★ 누르는데, 그게 실제로는
+    //   두 번째 요청이 된다. 새 채팅 홈에서는 첫 판정을 15초까지 기다린다.
+    const _firstWaitMs = grokPathKind() === 'root-home' ? 15000 : 6000;
     const _composerSubmit = _findComposerSubmit();
     if (_composerSubmit) {
       grokPopupLog(`Step 5: 컴포저 전송 버튼 확보 → ${_btnDesc(_composerSubmit)}`, 'info');
@@ -2256,7 +2283,7 @@
     // 클릭이 실제로 먹었는지 확인한다. 안 먹었으면 ★다른 버튼으로 1회만★ 재시도.
     // 중복 생성 위험은 낮다 — 첫 클릭이 아무 효과도 없었다는 걸 확인한 뒤에만 누른다
     // (프롬프트가 컴포저에 그대로 남아 있고, 생성 표시도 URL 변경도 없는 상태).
-    const eff = await _waitSubmitTookEffect(6000, urlBefore, textBefore);
+    const eff = await _waitSubmitTookEffect(_firstWaitMs, urlBefore, textBefore);
     if (eff === 'navigated-away') {
       console.error(LOG_PREFIX, '❌ 전송이 아니라 메인 페이지로 튕겼다 — 잘못된 버튼을 눌렀다');
       grokPopupLog(`❌ 전송 클릭이 메인으로 튕김 — 누른 버튼: ${_btnDesc(btn)}`, 'error');

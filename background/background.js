@@ -12,6 +12,9 @@ let allResults = [];        // { index, success, dataUrl?, filename? }
 let reviewModeEnabled = false;
 let _currentLoopId = 0;     // Loop generation ID (prevents stale loops)
 let _generationId = 0;      // Watchdog generation tracking (increments per item)
+// 그록이 '영상 요청 전송됨' 을 알려 온 시도의 _generationId. 같은 시도가 실패하면 재생성하지 않는다.
+//   (2026-12-16 새 채팅 홈 영상 2개·크레딧 2배 사고 — content/grok.js markGrokSubmitted 참고)
+let _grokSubmittedGenId = -1;
 let _uploadsSinceVerify = 0; // 서버 검증 주기 카운터
 
 // 썸네일 문구 → 최종 프롬프트 조합 (노란=큰글씨, 흰=작은글씨, swap=위치만)
@@ -1194,6 +1197,11 @@ async function handleMessage(msg, sender) {
       return { ok: true };
     }
 
+    case 'GROK_SUBMITTED': {
+      _grokSubmittedGenId = _generationId;
+      return { ok: true };
+    }
+
     case 'CONTENT_LOG': {
       // content script → popup 로그 패널 직결 (DevTools 없이 진단용)
       broadcastLog(msg.text || '', msg.level || 'info');
@@ -1589,6 +1597,19 @@ async function runLoop() {
   }
 }
 
+// 그록에 요청이 이미 들어간 항목 — 재생성하지 않고 실패로 남긴 뒤 다음으로 (크레딧 보호)
+async function _skipSubmittedGrokItem(item, why) {
+  broadcastLog(`⚠️ 그록에 영상 요청은 이미 보냈는데 결과를 못 받음 — 다시 만들지 않고 다음 항목으로 (크레딧 보호). 영상은 그록 기록에서 회수: ${why}`, 'warn');
+  sm.results.push({
+    success: false, index: sm._resultIndex(), segmentIndex: item?.segmentIndex,
+    error: '그록에 요청됨 / 결과 회수 실패 — 그록 기록에서 수동 회수'
+  });
+  sm.retryCount = 0;
+  sm.transition(AutoState.COOLDOWN);
+  broadcastState(getExtendedSnapshot());
+  await handleCooldownAndNext();
+}
+
 // ─── Sequential loop (single tab) ───
 async function runSequentialLoop(loopId) {
   while (sm.state === AutoState.PREPARING && _currentLoopId === loopId) {
@@ -1620,6 +1641,10 @@ async function runSequentialLoop(loopId) {
       broadcastLog(`Content script 응답: ${JSON.stringify(resp)}`, 'info');
     } catch (err) {
       broadcastLog(`sendToTab 실패: ${err.message}`, 'error');
+      if (_grokSubmittedGenId === _generationId) {
+        await _skipSubmittedGrokItem(item, err.message);
+        continue;
+      }
       sm.markError(err);
       broadcastState(getExtendedSnapshot());
       if (sm.state === AutoState.ERROR) {
@@ -1696,6 +1721,13 @@ async function runSequentialLoop(loopId) {
 
       if (isAnimateFailed) {
         broadcastLog('Animate 메뉴 실패 — 탭 새로고침 없이 재시도 (업로드는 살아 있을 수 있음)', 'warn');
+      }
+      // 🔑 2026-12-16 — 그록에 영상 요청을 이미 보낸 뒤의 실패. 재시도 = 영상 하나 더 + 크레딧 2배.
+      //   검열(MODERATED)은 기존 정책(LLM 수정 재시도)을 따른다.
+      if (resp.errorCode !== 'MODERATED' &&
+          (resp.errorCode === 'SUBMITTED_NO_RESULT' || _grokSubmittedGenId === _generationId)) {
+        await _skipSubmittedGrokItem(item, resp.error);
+        continue;
       }
       if (isDownloadFailed) {
         // 재생성 금지. 영상은 이미 Flow 에 있으므로 그 항목만 실패로 남기고 다음으로.
